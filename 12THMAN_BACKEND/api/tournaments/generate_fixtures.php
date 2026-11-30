@@ -70,10 +70,28 @@ try {
         $del->execute([$numericTournamentId]);
     }
 
-    // Get current max match number
+    // Get current max match number and existing active/completed pairings to avoid duplicates
     $maxNumStmt = $db->prepare("SELECT COALESCE(MAX(match_number), 0) AS max_num FROM matches WHERE tournament_id = ?");
     $maxNumStmt->execute([$numericTournamentId]);
     $matchNumber = (int)$maxNumStmt->fetch()['max_num'];
+
+    $existingPairs = [];
+    $pairStmt = $db->prepare("SELECT team1_id, team2_id, LOWER(TRIM(team1_name)) AS t1, LOWER(TRIM(team2_name)) AS t2 FROM matches WHERE tournament_id = ?");
+    $pairStmt->execute([$numericTournamentId]);
+    foreach ($pairStmt->fetchAll() as $row) {
+        $id1 = (int)$row['team1_id'];
+        $id2 = (int)$row['team2_id'];
+        if ($id1 > 0 && $id2 > 0) {
+            $key = min($id1, $id2) . ':' . max($id1, $id2);
+            $existingPairs[$key] = true;
+        }
+        $n1 = (string)$row['t1'];
+        $n2 = (string)$row['t2'];
+        if ($n1 !== '' && $n2 !== '') {
+            $nKey = ($n1 < $n2) ? "$n1|$n2" : "$n2|$n1";
+            $existingPairs[$nKey] = true;
+        }
+    }
 
     $generatedMatches = [];
     $times = ["09:00 AM", "01:30 PM", "05:30 PM", "08:00 PM"];
@@ -87,9 +105,19 @@ try {
         // Round Robin: Every team plays every other team once
         for ($i = 0; $i < $teamCount; $i++) {
             for ($j = $i + 1; $j < $teamCount; $j++) {
-                $matchNumber++;
                 $teamA = $teams[$i];
                 $teamB = $teams[$j];
+                $pairKey = min((int)$teamA['id'], (int)$teamB['id']) . ':' . max((int)$teamA['id'], (int)$teamB['id']);
+                $n1 = strtolower(trim($teamA['team_name']));
+                $n2 = strtolower(trim($teamB['team_name']));
+                $nameKey = ($n1 < $n2) ? "$n1|$n2" : "$n2|$n1";
+                if (isset($existingPairs[$pairKey]) || isset($existingPairs[$nameKey])) {
+                    continue;
+                }
+                $existingPairs[$pairKey] = true;
+                $existingPairs[$nameKey] = true;
+
+                $matchNumber++;
 
                 $matchDate = date('d M Y', strtotime("+$dayOffset days", $baseDate));
                 $matchTime = $times[$timeIdx % count($times)];

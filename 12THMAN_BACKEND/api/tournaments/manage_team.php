@@ -104,9 +104,26 @@ try {
             }
 
             if ($existingTeam) {
-                // Safely update existing team without duplicate-key errors
                 $targetId = (int)$existingTeam['id'];
+                if ($action === 'create_team' && $numericTournamentId !== null && $numericTournamentId > 0) {
+                    $dupCheck = $db->prepare("SELECT 1 FROM teams WHERE id = ? AND tournament_id = ?
+                                              UNION
+                                              SELECT 1 FROM tournament_teams WHERE tournament_id = ? AND team_id = ? LIMIT 1");
+                    $dupCheck->execute([$targetId, $numericTournamentId, $numericTournamentId, $targetId]);
+                    if ($dupCheck->fetch()) {
+                        $db->rollBack();
+                        http_response_code(409);
+                        echo json_encode([
+                            "status"  => "error",
+                            "message" => "Team '$teamName' is already registered in this tournament."
+                        ]);
+                        exit();
+                    }
+                }
+
+                // Safely update existing team without duplicate-key errors
                 $upStmt = $db->prepare("UPDATE teams SET 
+                                            tournament_id = COALESCE(NULLIF(tournament_id, 0), ?),
                                             team_name = ?,
                                             short_name = ?,
                                             captain_name = ?,
@@ -119,7 +136,7 @@ try {
                                             logo_url = ?,
                                             approval_status = ?
                                         WHERE id = ?");
-                $upStmt->execute([$teamName, $shortName, $captainName, $captainPhone, $captainEmail,
+                $upStmt->execute([$numericTournamentId, $teamName, $shortName, $captainName, $captainPhone, $captainEmail,
                                   $viceCaptain, $managerName, $description, $city, $logoUrl, $status, $targetId]);
                 $newTeamId = $targetId;
             } else {

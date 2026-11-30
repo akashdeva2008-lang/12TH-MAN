@@ -5,6 +5,8 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
@@ -14,6 +16,7 @@ import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.example.twelveman.R
 import com.example.twelveman.data.model.Match
+import com.example.twelveman.data.model.Team
 import com.example.twelveman.databinding.FragmentMatchFixturesBinding
 
 class MatchFixturesFragment : Fragment() {
@@ -23,6 +26,7 @@ class MatchFixturesFragment : Fragment() {
     private lateinit var adapter: MatchAdapter
     private var tournamentId: String = ""
     private var allMatches: List<Match> = emptyList()
+    private var registeredTeams: List<Team> = emptyList()
     private var activeFilter = "UPCOMING"
 
     override fun onCreateView(
@@ -58,7 +62,26 @@ class MatchFixturesFragment : Fragment() {
             this.adapter = this@MatchFixturesFragment.adapter
         }
 
-        viewModel.fetchMatches(tournamentId)
+        if (tournamentId.isNotBlank()) {
+            binding.tvFixturesTitle.text = "Tournament Fixtures"
+            binding.layoutRegisteredTeams.visibility = View.VISIBLE
+            viewModel.syncTournamentFixturesAndTeams(tournamentId)
+        } else {
+            binding.tvFixturesTitle.text = "My Matches"
+            binding.layoutRegisteredTeams.visibility = View.GONE
+            viewModel.fetchMatches("")
+        }
+
+        viewModel.tournamentTeams.observe(viewLifecycleOwner) { teams ->
+            if (tournamentId.isNotBlank()) {
+                registeredTeams = teams.filter {
+                    it.tournamentId.isBlank() || it.tournamentId.equals(tournamentId, ignoreCase = true)
+                }
+                renderRegisteredTeams(registeredTeams)
+                applyTabFilter(activeFilter)
+            }
+        }
+
         viewModel.matchesList.observe(viewLifecycleOwner) { matches ->
             allMatches = matches
             applyTabFilter(activeFilter)
@@ -154,7 +177,64 @@ class MatchFixturesFragment : Fragment() {
             else -> allMatches
         }
 
-        adapter.updateData(if (filteredList.isNotEmpty()) filteredList else allMatches)
+        adapter.updateData(filteredList)
+        updateEmptyState(filteredList.isEmpty())
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (tournamentId.isNotBlank()) {
+            viewModel.syncTournamentFixturesAndTeams(tournamentId)
+        }
+    }
+
+    private fun renderRegisteredTeams(teams: List<Team>) {
+        binding.tvRegisteredTeamsCount.text = "Registered Teams (${teams.size})"
+        binding.llRegisteredTeamsContainer.removeAllViews()
+        if (teams.isEmpty()) {
+            val tv = TextView(requireContext()).apply {
+                text = "No teams registered yet"
+                textSize = 12f
+                setTextColor(ContextCompat.getColor(requireContext(), R.color.text_secondary))
+            }
+            binding.llRegisteredTeamsContainer.addView(tv)
+            return
+        }
+        val density = resources.displayMetrics.density
+        val padH = (12 * density).toInt()
+        val padV = (6 * density).toInt()
+        val marginEnd = (8 * density).toInt()
+        teams.forEach { team ->
+            val pill = TextView(requireContext()).apply {
+                text = team.teamName
+                textSize = 12f
+                setTextColor(ContextCompat.getColor(requireContext(), R.color.header_black))
+                setBackgroundResource(R.drawable.bg_badge_pill_inactive)
+                setPadding(padH, padV, padH, padV)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, marginEnd, 0) }
+            }
+            binding.llRegisteredTeamsContainer.addView(pill)
+        }
+    }
+
+    private fun updateEmptyState(isEmpty: Boolean) {
+        if (!isEmpty) {
+            binding.tvFixturesEmptyState.visibility = View.GONE
+            return
+        }
+        binding.tvFixturesEmptyState.visibility = View.VISIBLE
+        binding.tvFixturesEmptyState.text = when {
+            tournamentId.isNotBlank() && registeredTeams.isEmpty() ->
+                "No teams registered yet for this tournament. Register teams to generate fixtures."
+            tournamentId.isNotBlank() && registeredTeams.size == 1 ->
+                "1 team registered (${registeredTeams.first().teamName}). Register at least 2 teams to generate match fixtures."
+            activeFilter == "LIVE" -> "No live matches right now."
+            activeFilter == "COMPLETED" -> "No completed matches yet."
+            else -> "No upcoming fixtures yet."
+        }
     }
 
     override fun onDestroyView() {

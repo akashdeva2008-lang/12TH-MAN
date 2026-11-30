@@ -164,6 +164,35 @@ class TournamentRepository {
         }
     }.flowOn(Dispatchers.IO)
 
+    fun fetchMatchesForTournament(tournamentId: String): Flow<List<Match>> = flow {
+        val cached = synchronized(MockData.matches) {
+            MockData.matches.filter { tournamentId.isEmpty() || it.tournamentId.equals(tournamentId, ignoreCase = true) }
+        }
+        if (cached.isNotEmpty()) {
+            emit(cached)
+        }
+        try {
+            val response = apiService.getMatches(tournamentId)
+            if (response.isSuccessful && response.body()?.data != null) {
+                val remoteMatches = response.body()!!.data!!
+                synchronized(MockData.matches) {
+                    if (tournamentId.isEmpty()) {
+                        syncRemoteMatchesIntoCache(remoteMatches)
+                    } else {
+                        MockData.matches.removeAll { it.tournamentId.equals(tournamentId, ignoreCase = true) }
+                        MockData.matches.addAll(remoteMatches)
+                    }
+                }
+                emit(remoteMatches)
+                return@flow
+            }
+        } catch (_: Exception) { }
+        val fallback = synchronized(MockData.matches) {
+            MockData.matches.filter { tournamentId.isEmpty() || it.tournamentId.equals(tournamentId, ignoreCase = true) }
+        }
+        emit(fallback)
+    }.flowOn(Dispatchers.IO)
+
     fun getMatchesForTournament(tournamentId: String): List<Match> {
         scope.launch {
             try {
@@ -373,10 +402,18 @@ class TournamentRepository {
                 }
                 emit(remoteTeams)
             } else {
-                emit(synchronized(MockData.teams) { MockData.teams.toList() })
+                val fallback = synchronized(MockData.teams) {
+                    if (tournamentId.isEmpty()) MockData.teams.toList()
+                    else MockData.teams.filter { it.tournamentId.equals(tournamentId, ignoreCase = true) }
+                }
+                emit(fallback)
             }
         } catch (e: Exception) {
-            emit(synchronized(MockData.teams) { MockData.teams.toList() })
+            val fallback = synchronized(MockData.teams) {
+                if (tournamentId.isEmpty()) MockData.teams.toList()
+                else MockData.teams.filter { it.tournamentId.equals(tournamentId, ignoreCase = true) }
+            }
+            emit(fallback)
         }
     }.flowOn(Dispatchers.IO)
 

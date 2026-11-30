@@ -17,6 +17,7 @@
         android:paddingHorizontal="16dp">
 
         <TextView
+            android:id="@+id/tvFixturesTitle"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
@@ -104,6 +105,53 @@
             android:textSize="13sp"
             android:textStyle="bold" />
     </LinearLayout>
+
+    <!-- Registered Teams Strip (shown for Tournament View Fixtures) -->
+    <LinearLayout
+        android:id="@+id/layoutRegisteredTeams"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/surface_white"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="10dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvRegisteredTeamsCount"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Registered Teams (0)"
+            android:textColor="@color/header_black"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/llRegisteredTeamsContainer"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+    </LinearLayout>
+
+    <!-- Empty State Banner -->
+    <TextView
+        android:id="@+id/tvFixturesEmptyState"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:padding="20dp"
+        android:text="No fixtures available."
+        android:textColor="@color/text_secondary"
+        android:textSize="14sp"
+        android:visibility="gone" />
 
     <!-- Matches RecyclerView -->
     <androidx.recyclerview.widget.RecyclerView

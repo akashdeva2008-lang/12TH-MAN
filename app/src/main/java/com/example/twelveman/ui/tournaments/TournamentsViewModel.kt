@@ -108,6 +108,9 @@ class TournamentsViewModel : ViewModel() {
             }
             if (result.success) {
                 loadAllTeams()
+                if (team.tournamentId.isNotBlank()) {
+                    syncTournamentFixturesAndTeams(team.tournamentId)
+                }
             }
             onComplete(result.success, result.message, result.team)
         }
@@ -262,6 +265,14 @@ class TournamentsViewModel : ViewModel() {
 
     fun loadTournamentDetails(id: String) {
         _selectedTournament.value = repository.getTournamentById(id)
+        viewModelScope.launch {
+            repository.getTournaments().collect { list ->
+                val updated = list.find { it.id.equals(id, ignoreCase = true) }
+                if (updated != null) {
+                    _selectedTournament.value = updated
+                }
+            }
+        }
     }
 
     fun createTournament(
@@ -358,7 +369,58 @@ class TournamentsViewModel : ViewModel() {
     }
 
     fun fetchMatches(tournamentId: String) {
-        _matchesList.value = repository.getMatchesForTournament(tournamentId)
+        viewModelScope.launch {
+            repository.fetchMatchesForTournament(tournamentId).collect { list ->
+                _matchesList.value = list
+            }
+        }
+    }
+
+    fun syncTournamentFixturesAndTeams(tournamentId: String) {
+        if (tournamentId.isBlank()) {
+            fetchMatches("")
+            return
+        }
+        viewModelScope.launch {
+            var latestTeams: List<com.example.twelveman.data.model.Team> = emptyList()
+            repository.getTournamentTeams(tournamentId).collect { teams ->
+                latestTeams = teams
+                _tournamentTeams.value = teams
+            }
+
+            var latestMatches: List<Match> = emptyList()
+            repository.fetchMatchesForTournament(tournamentId).collect { matches ->
+                latestMatches = matches
+                _matchesList.value = matches
+            }
+
+            if (latestTeams.size >= 2) {
+                val matchTeamNames = latestMatches
+                    .flatMap { listOf(it.teamA.trim().lowercase(), it.teamB.trim().lowercase()) }
+                    .toSet()
+                val missingTeam = latestTeams.any { team ->
+                    team.teamName.trim().lowercase() !in matchTeamNames
+                }
+                if (latestMatches.isEmpty() || missingTeam) {
+                    val tournament = repository.getTournamentById(tournamentId)
+                    val req = com.example.twelveman.data.model.GenerateFixturesRequest(
+                        tournamentId = tournamentId,
+                        format = "ROUND_ROBIN",
+                        venue = tournament?.location?.takeIf { it.isNotBlank() } ?: "Wankhede Cricket Ground",
+                        startDate = tournament?.startDate?.takeIf { it.isNotBlank() } ?: "20 Mar 2026",
+                        overs = 20,
+                        umpire = "Official Umpire",
+                        scorer = "Official Scorer",
+                        clearExisting = true
+                    )
+                    if (repository.generateFixtures(req)) {
+                        repository.fetchMatchesForTournament(tournamentId).collect { refreshed ->
+                            _matchesList.value = refreshed
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private var livePollingJob: kotlinx.coroutines.Job? = null
