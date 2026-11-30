@@ -239,7 +239,12 @@ class HomeFragment : Fragment() {
             safeNavigate(R.id.action_home_to_umpire_dashboard)
         }
 
-        // 5. 12THMAN GPT-1 Cricket AI Assistant
+        // 5. 12TH MAN LIVE CRICKET (International Scores & Scorecards)
+        binding.cardLiveCricket.setOnClickListener {
+            safeNavigate(R.id.action_home_to_live_cricket)
+        }
+
+        // 6. 12THMAN GPT-1 Cricket AI Assistant
         binding.cardAiAssistant.setOnClickListener {
             safeNavigate(R.id.action_home_to_ai_assistant)
         }

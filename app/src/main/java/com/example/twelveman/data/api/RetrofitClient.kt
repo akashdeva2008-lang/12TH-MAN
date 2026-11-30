@@ -23,6 +23,9 @@ object RetrofitClient {
     private var apiServiceInstance: ApiService? = null
 
     @Volatile
+    private var cricketApiServiceInstance: CricketApiService? = null
+
+    @Volatile
     private var currentBaseUrl: String? = null
 
     fun isEmulator(): Boolean {
@@ -118,6 +121,20 @@ object RetrofitClient {
             currentBaseUrl = targetUrl
             buildRetrofit(appContext, targetUrl).create(ApiService::class.java).also {
                 apiServiceInstance = it
+            }
+        }
+    }
+
+    fun getCricketApiService(context: Context? = null): CricketApiService {
+        val appContext = context?.applicationContext
+            ?: try { TwelveManApplication.instance.applicationContext } catch (e: Exception) { null }
+
+        val targetUrl = getBaseUrl(appContext)
+
+        return cricketApiServiceInstance?.takeIf { currentBaseUrl == targetUrl } ?: synchronized(this) {
+            currentBaseUrl = targetUrl
+            buildRetrofit(appContext, targetUrl).create(CricketApiService::class.java).also {
+                cricketApiServiceInstance = it
             }
         }
     }

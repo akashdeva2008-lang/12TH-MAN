@@ -255,6 +255,13 @@
             app:popEnterAnim="@anim/slide_in_left"
             app:popExitAnim="@anim/slide_out_right" />
         <action
+            android:id="@+id/action_home_to_live_cricket"
+            app:destination="@id/liveCricketScreen"
+            app:enterAnim="@anim/slide_in_right"
+            app:exitAnim="@anim/slide_out_left"
+            app:popEnterAnim="@anim/slide_in_left"
+            app:popExitAnim="@anim/slide_out_right" />
+        <action
             android:id="@+id/action_home_to_organizer"
             app:destination="@id/organizerDashboardFragment"
             app:enterAnim="@anim/slide_in_right"
@@ -681,5 +688,39 @@
         android:name="com.example.twelveman.ui.ai.AiAssistantFragment"
         android:label="12THMAN GPT-1"
         tools:layout="@layout/fragment_ai_assistant" />
+
+    <fragment
+        android:id="@+id/liveCricketScreen"
+        android:name="com.example.twelveman.ui.livecricket.LiveCricketScreen"
+        android:label="12TH MAN LIVE CRICKET"
+        tools:layout="@layout/fragment_live_cricket">
+        <action
+            android:id="@+id/action_live_cricket_to_details"
+            app:destination="@id/liveMatchDetailsScreen"
+            app:enterAnim="@anim/slide_in_right"
+            app:exitAnim="@anim/slide_out_left"
+            app:popEnterAnim="@anim/slide_in_left"
+            app:popExitAnim="@anim/slide_out_right" />
+    </fragment>
+
+    <fragment
+        android:id="@+id/liveMatchDetailsScreen"
+        android:name="com.example.twelveman.ui.livecricket.LiveMatchDetailsScreen"
+        android:label="Live Match Details"
+        tools:layout="@layout/fragment_live_match_details">
+        <action
+            android:id="@+id/action_live_details_to_scorecard"
+            app:destination="@id/liveScorecardScreen"
+            app:enterAnim="@anim/slide_in_right"
+            app:exitAnim="@anim/slide_out_left"
+            app:popEnterAnim="@anim/slide_in_left"
+            app:popExitAnim="@anim/slide_out_right" />
+    </fragment>
+
+    <fragment
+        android:id="@+id/liveScorecardScreen"
+        android:name="com.example.twelveman.ui.livecricket.LiveScorecardScreen"
+        android:label="Full Scorecard"
+        tools:layout="@layout/fragment_live_scorecard" />
 
 </navigation>
