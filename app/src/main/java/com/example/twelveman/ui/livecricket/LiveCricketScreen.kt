@@ -39,6 +39,7 @@ class LiveCricketScreen : Fragment() {
             val bundle = Bundle().apply {
                 putString("matchId", match.id)
                 putString("matchTitle", match.title)
+                putString("leagueId", match.leagueId)   // ESPN league ID for details
             }
             findNavController().navigate(R.id.action_live_cricket_to_details, bundle)
         }

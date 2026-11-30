@@ -64,25 +64,26 @@ class LiveCricketRepository {
 
     fun pollMatchDetails(
         matchId: String,
+        leagueId: String = "",
         intervalMs: Long = 15_000L
     ): Flow<LiveCricketResult<CricketMatchDetails>> = flow {
         emit(LiveCricketResult.Loading)
         while (true) {
-            val result = fetchMatchDetailsOnce(matchId)
+            val result = fetchMatchDetailsOnce(matchId, leagueId)
             emit(result)
             if (result is LiveCricketResult.Success && !result.data.isLive) {
                 break
             }
-            if (result is LiveCricketResult.Error && result.code == "API_KEY_NOT_CONFIGURED") {
+            if (result is LiveCricketResult.Error && result.code == "MATCH_NOT_FOUND") {
                 break
             }
             delay(intervalMs)
         }
     }.flowOn(Dispatchers.IO)
 
-    suspend fun fetchMatchDetailsOnce(matchId: String): LiveCricketResult<CricketMatchDetails> {
+    suspend fun fetchMatchDetailsOnce(matchId: String, leagueId: String = ""): LiveCricketResult<CricketMatchDetails> {
         return try {
-            val response = cricketApi.getLiveMatchDetails(matchId)
+            val response = cricketApi.getLiveMatchDetails(matchId, leagueId)
             val body = response.body()
             if (response.isSuccessful && body?.status == "success" && body.data != null) {
                 LiveCricketResult.Success(

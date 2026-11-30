@@ -1,248 +1,337 @@
 <?php
 // ==========================================================
-// 12THMAN BACKEND - LIVE CRICKET MATCH DETAILS & SCORECARD PROXY
-// Endpoint: GET /api/live_cricket/get_match_details.php?match_id=<id>
+// 12THMAN BACKEND – LIVE CRICKET MATCH DETAILS (ESPN, NO KEY)
+// Endpoint: GET /api/live_cricket/get_match_details.php
+// Required: match_id=<espn_event_id>&league_id=<league_id>
+// Optional: league_id (improves fetch accuracy)
 // ==========================================================
 
 require_once __DIR__ . '/config.php';
 
-$matchId = trim($_GET['match_id'] ?? $_GET['id'] ?? '');
+header('Content-Type: application/json; charset=utf-8');
+header('Access-Control-Allow-Origin: *');
+
+$matchId  = trim($_GET['match_id'] ?? $_GET['id'] ?? '');
+$leagueId = trim($_GET['league_id'] ?? '');
+
 if ($matchId === '') {
     http_response_code(400);
-    echo json_encode(["status" => "error", "message" => "match_id is required."]);
+    echo json_encode(['status' => 'error', 'message' => 'match_id is required.']);
     exit();
 }
 
-$cfg = getCricketApiConfig();
-if (empty($cfg['api_key'])) {
-    http_response_code(503);
+// ---- Cache ----
+$cacheKey = "espn_details_" . md5($matchId . $leagueId);
+$cached   = readCache($cacheKey, ESPN_TTL_DETAILS);
+if ($cached !== null && isset($cached['data'])) {
     echo json_encode([
-        "status"  => "error",
-        "code"    => "API_KEY_NOT_CONFIGURED",
-        "message" => "Live Cricket API key is not configured on the backend."
+        'status'      => 'success',
+        'lastUpdated' => $cached['lastUpdated'] ?? date(DATE_ATOM),
+        'cached'      => true,
+        'data'        => $cached['data'],
+    ], JSON_UNESCAPED_UNICODE);
+    exit();
+}
+
+// ---- Fetch event from ESPN ----
+// If we have league ID, use precise URL; otherwise try to find it
+$eventData = null;
+$usedLeagueId = $leagueId;
+
+if ($leagueId !== '') {
+    $res = espnGet(ESPN_CORE_BASE . "/leagues/{$leagueId}/events/{$matchId}");
+    if ($res['ok']) $eventData = $res['data'];
+}
+
+// Fallback: try without league
+if ($eventData === null) {
+    $res = espnGet(ESPN_CORE_BASE . "/events/{$matchId}");
+    if ($res['ok']) $eventData = $res['data'];
+}
+
+if ($eventData === null || empty($eventData)) {
+    http_response_code(404);
+    echo json_encode([
+        'status'  => 'error',
+        'code'    => 'MATCH_NOT_FOUND',
+        'message' => "Could not fetch match details for event ID {$matchId} from ESPN.",
     ]);
     exit();
 }
 
-$cacheKey = "match_details_" . md5($matchId);
-$cached = readCache($cacheKey, 15);
-if ($cached !== null) {
-    http_response_code(200);
-    echo json_encode([
-        "status"      => "success",
-        "lastUpdated" => $cached['lastUpdated'] ?? date(DATE_ATOM),
-        "cached"      => true,
-        "data"        => $cached['data']
-    ]);
+$eventName = (string)($eventData['name'] ?? '');
+$matchDate = (string)($eventData['date']    ?? '');
+$endDate   = (string)($eventData['endDate'] ?? '');
+
+$competitions = $eventData['competitions'] ?? [];
+if (empty($competitions)) {
+    http_response_code(404);
+    echo json_encode(['status' => 'error', 'code' => 'NO_COMPETITION', 'message' => 'No competition data found.']);
     exit();
 }
+$comp = $competitions[0];
+$compId = (string)($comp['id'] ?? $matchId);
 
-$apiKey = urlencode($cfg['api_key']);
-$encodedId = urlencode($matchId);
+// Extract league from competition ref
+$compRef = (string)($comp['$ref'] ?? '');
+preg_match('#/leagues/(\d+)/#', $compRef, $lMatch);
+$resolvedLeagueId = $lMatch[1] ?? $leagueId;
+if ($resolvedLeagueId === '' && $usedLeagueId !== '') $resolvedLeagueId = $usedLeagueId;
 
-$infoRes = httpGetJson("https://api.cricapi.com/v1/match_info?apikey={$apiKey}&id={$encodedId}");
-if (!$infoRes['ok'] || !is_array($infoRes['data']) || ($infoRes['data']['status'] ?? '') !== 'success') {
-    $reason = (string)($infoRes['data']['reason'] ?? $infoRes['error'] ?? 'Failed to fetch match details.');
-    $isRateLimit = $infoRes['http_code'] === 429 || stripos($reason, 'limit') !== false;
-    http_response_code($isRateLimit ? 429 : 502);
-    echo json_encode([
-        "status"  => "error",
-        "code"    => $isRateLimit ? "RATE_LIMITED" : "PROVIDER_ERROR",
-        "message" => $reason
-    ]);
-    exit();
+// Status / state
+$compStatus = $comp['status'] ?? [];
+$stateType  = '';
+if (is_array($compStatus)) {
+    $stateType = strtolower((string)($compStatus['type']['name'] ?? ($compStatus['type']['state'] ?? '')));
+}
+$isLive = ($stateType === 'in' || $stateType === 'inprogress' || ($comp['liveAvailable'] ?? false));
+$isEnded= ($stateType === 'post' || ($comp['recent'] ?? false));
+$statusText = (string)($comp['note'] ?? ($compStatus['type']['shortDetail'] ?? ($compStatus['type']['detail'] ?? '')));
+
+// Class / format
+$class       = $comp['class'] ?? [];
+$matchFormat = espnFormatFromClass($class);
+$intlClassId = (string)($class['internationalClassId'] ?? '0');
+
+// Venue
+$venue = (string)($comp['venue']['fullName'] ?? ($comp['venue']['shortName'] ?? 'Venue TBA'));
+
+// ---- Competitors ----
+$compsData  = $comp['competitors'] ?? [];
+$teamA = ['name' => 'Team A', 'short' => 'TMA', 'id' => '0', 'logo' => '', 'flag' => '🏏'];
+$teamB = ['name' => 'Team B', 'short' => 'TMB', 'id' => '0', 'logo' => '', 'flag' => '🏏'];
+
+function resolveCompetitor(array $ct, string $leagueId, string $matchId, string $compId): array {
+    $tid = ''; $tname = ''; $tshort = '';
+    $ctRef = (string)($ct['$ref'] ?? '');
+
+    // Try direct team data
+    $teamData = $ct['team'] ?? [];
+    if (is_array($teamData) && isset($teamData['id'])) {
+        $tid   = (string)($teamData['id'] ?? '');
+        $tname = (string)($teamData['displayName'] ?? ($teamData['name'] ?? ''));
+        $tshort= (string)($teamData['abbreviation'] ?? ($teamData['shortDisplayName'] ?? ''));
+    } else {
+        // Resolve competitor ref
+        if ($ctRef !== '') {
+            $ctRes = espnGet($ctRef);
+            if ($ctRes['ok']) {
+                $ctData  = $ctRes['data'];
+                $teamRef2 = (string)($ctData['team']['$ref'] ?? '');
+                if ($teamRef2 !== '') {
+                    $tRes = espnGet($teamRef2);
+                    if ($tRes['ok']) {
+                        $td    = $tRes['data'];
+                        $tid   = (string)($td['id'] ?? '');
+                        $tname = (string)($td['displayName'] ?? ($td['name'] ?? ''));
+                        $tshort= (string)($td['abbreviation'] ?? ($td['shortDisplayName'] ?? ''));
+                    }
+                }
+            }
+        }
+    }
+
+    return [
+        'name'  => $tname  !== '' ? $tname  : 'Team',
+        'short' => $tshort !== '' ? $tshort : strtoupper(substr(preg_replace('/[^A-Za-z]/', '', $tname), 0, 3)),
+        'id'    => $tid,
+        'logo'  => espnTeamLogoUrl($tid),
+        'flag'  => countryFlagForTeam($tname),
+    ];
 }
 
-$info = $infoRes['data']['data'] ?? [];
-$scorecardRes = httpGetJson("https://api.cricapi.com/v1/match_scorecard?apikey={$apiKey}&id={$encodedId}");
-$scorecardData = ($scorecardRes['ok'] && ($scorecardRes['data']['status'] ?? '') === 'success')
-    ? ($scorecardRes['data']['data'] ?? [])
-    : [];
+foreach ($compsData as $idx => $ct) {
+    $entry = resolveCompetitor($ct, $resolvedLeagueId, $matchId, $compId);
+    if ($idx === 0) $teamA = $entry;
+    else            $teamB = $entry;
+}
 
-$squadRes = httpGetJson("https://api.cricapi.com/v1/match_squad?apikey={$apiKey}&id={$encodedId}");
-$squadData = ($squadRes['ok'] && ($squadRes['data']['status'] ?? '') === 'success')
-    ? ($squadRes['data']['data'] ?? [])
-    : [];
+// ---- Linescores (innings scores) ----
+function fetchLinescores(string $leagueId, string $matchId, string $compId, string $competitorId): array {
+    if ($leagueId === '' || $competitorId === '') return [];
+    $url = ESPN_CORE_BASE . "/leagues/{$leagueId}/events/{$matchId}/competitions/{$compId}/competitors/{$competitorId}/linescores/1";
+    $res = espnGet($url);
+    return ($res['ok'] && is_array($res['data']['items'] ?? null)) ? $res['data']['items'] : [];
+}
 
-$teams = $info['teams'] ?? [];
-$teamA = (string)($teams[0] ?? 'Team A');
-$teamB = (string)($teams[1] ?? 'Team B');
-$matchStarted = (bool)($info['matchStarted'] ?? false);
-$matchEnded = (bool)($info['matchEnded'] ?? false);
-$statusText = (string)($info['status'] ?? '');
+// Get competitor ESPN IDs from ref
+$compAId = ''; $compBId = '';
+foreach ($compsData as $idx => $ct) {
+    $ctRef = (string)($ct['$ref'] ?? '');
+    if (preg_match('#/competitors/(\d+)#', $ctRef, $m)) {
+        $cid = $m[1];
+        // Also need to check team
+        $teamData = $ct['team'] ?? [];
+        $tid      = '';
+        if (is_array($teamData) && isset($teamData['id'])) {
+            $tid = (string)$teamData['id'];
+        }
+        if ($idx === 0) { $compAId = $cid ?: ($teamA['id'] ?? ''); }
+        else            { $compBId = $cid ?: ($teamB['id'] ?? ''); }
+    } else {
+        if ($idx === 0) $compAId = $teamA['id'] ?? '';
+        else            $compBId = $teamB['id'] ?? '';
+    }
+}
 
-$scores = $info['score'] ?? [];
-$latestScore = '';
-$latestOvers = '';
-$latestWickets = 0;
-$latestRuns = 0;
-$battingTeam = '';
+$linesA = fetchLinescores($resolvedLeagueId, $matchId, $compId, $compAId);
+$linesB = fetchLinescores($resolvedLeagueId, $matchId, $compId, $compBId);
+
+$sdA = buildScoreDisplay($linesA);
+$sdB = buildScoreDisplay($linesB);
+
+// Build innings display
+$inningsList = [];
+
+// Team A innings
+foreach ($sdA['allInnings'] as $ls) {
+    $runsStr = $ls['runs'] > 0 ? (string)$ls['runs'] : ($ls['isCurrent'] ? 'Yet to bat' : '');
+    if ($runsStr === '') continue;
+    $wkStr = $ls['wickets'] > 0 ? '/' . $ls['wickets'] : ($ls['desc'] === 'all out' ? '/10' : '');
+    $inningsList[] = [
+        'inningName'    => $teamA['name'] . ' Innings ' . $ls['period'],
+        'score'         => $ls['score'],
+        'overs'         => number_format($ls['overs'], 1),
+        'teamId'        => $teamA['id'],
+        'extras'        => '',
+        'batting'       => [],
+        'bowling'       => [],
+        'fallOfWickets' => [],
+        'partnerships'  => [],
+    ];
+}
+
+// Team B innings
+foreach ($sdB['allInnings'] as $ls) {
+    $runsStr = $ls['runs'] > 0 ? (string)$ls['runs'] : ($ls['isCurrent'] ? 'Yet to bat' : '');
+    if ($runsStr === '') continue;
+    $inningsList[] = [
+        'inningName'    => $teamB['name'] . ' Innings ' . $ls['period'],
+        'score'         => $ls['score'],
+        'overs'         => number_format($ls['overs'], 1),
+        'teamId'        => $teamB['id'],
+        'extras'        => '',
+        'batting'       => [],
+        'bowling'       => [],
+        'fallOfWickets' => [],
+        'partnerships'  => [],
+    ];
+}
+
+// ---- Leaders (top performers) ----
+$leadersData = [];
+$leadersRef  = (string)($comp['leaders']['$ref'] ?? '');
+if ($leadersRef !== '') {
+    $leadRes = espnGet($leadersRef);
+    if ($leadRes['ok'] && is_array($leadRes['data']['items'] ?? null)) {
+        foreach ($leadRes['data']['items'] as $leadItem) {
+            $leadRef2 = (string)($leadItem['$ref'] ?? '');
+            if ($leadRef2 === '') continue;
+            $lRes = espnGet($leadRef2);
+            if (!$lRes['ok']) continue;
+            $ld = $lRes['data'];
+            $catName = (string)($ld['name'] ?? ($ld['displayName'] ?? ''));
+            $leaders = [];
+            foreach (($ld['leaders'] ?? []) as $ldr) {
+                $athleteRef = (string)($ldr['athlete']['$ref'] ?? '');
+                $athName    = '';
+                if ($athleteRef !== '') {
+                    $athRes = espnGet($athleteRef);
+                    if ($athRes['ok']) {
+                        $athName = (string)($athRes['data']['displayName'] ?? ($athRes['data']['fullName'] ?? ''));
+                    }
+                }
+                $leaders[] = [
+                    'name'         => $athName,
+                    'displayValue' => (string)($ldr['displayValue'] ?? ''),
+                    'value'        => (float)($ldr['value'] ?? 0),
+                ];
+            }
+            if (!empty($leaders)) {
+                $leadersData[] = ['category' => $catName, 'leaders' => $leaders];
+            }
+        }
+    }
+}
+
+// ---- Run rate calculation ----
 $crr = '';
 $rrr = '';
 $target = '';
 
-if (!empty($scores)) {
-    $last = end($scores);
-    $latestRuns = (int)($last['r'] ?? 0);
-    $latestWickets = (int)($last['w'] ?? 0);
-    $latestOversFloat = (float)($last['o'] ?? 0);
-    $latestOvers = (string)($last['o'] ?? '0');
-    $latestScore = "{$latestRuns}/{$latestWickets}";
-    $inningName = (string)($last['inning'] ?? '');
-    $battingTeam = trim(preg_replace('/\s*Inning.*$/i', '', $inningName));
-    if ($latestOversFloat > 0) {
-        $oversParts = explode('.', $latestOvers);
-        $completedOvers = (int)$oversParts[0];
-        $ballsInOver = isset($oversParts[1]) ? (int)$oversParts[1] : 0;
-        $totalOversDecimal = $completedOvers + ($ballsInOver / 6.0);
-        if ($totalOversDecimal > 0) {
-            $crr = number_format($latestRuns / $totalOversDecimal, 2);
-        }
-    }
+// From Team A score data
+if ($sdA['currentRuns'] > 0 && (float)$sdA['currentOvers'] > 0) {
+    $crr = number_format($sdA['currentRuns'] / (float)$sdA['currentOvers'], 2);
 }
+if ($sdA['target'] !== '') $target = $sdA['target'];
+if ($sdB['target'] !== '') $target = $sdB['target'];
 
-if (preg_match('/need\s+(\d+)\s+runs\s+in\s+(\d+)\s+balls/i', $statusText, $mNeed)) {
-    $runsNeeded = (int)$mNeed[1];
-    $ballsLeft = (int)$mNeed[2];
-    $target = (string)($latestRuns + $runsNeeded);
+// From status text
+if (preg_match('/need\s+(\d+)\s+runs\s+in\s+(\d+)\s+balls/i', $statusText, $mn)) {
+    $runsNeeded = (int)$mn[1];
+    $ballsLeft  = (int)$mn[2];
     if ($ballsLeft > 0) {
         $rrr = number_format(($runsNeeded * 6.0) / $ballsLeft, 2);
     }
-}
-
-$inningsList = [];
-$rawScorecards = $scorecardData['scorecard'] ?? [];
-foreach ($rawScorecards as $sc) {
-    $battingRows = [];
-    foreach (($sc['batting'] ?? []) as $bat) {
-        $batsmanName = (string)($bat['batsman']['name'] ?? ($bat['batsmanName'] ?? ''));
-        $dismissal = (string)($bat['dismissal-text'] ?? ($bat['dismissal'] ?? ''));
-        $isNotOut = stripos($dismissal, 'not out') !== false || stripos($dismissal, 'batting') !== false || $dismissal === '';
-        $battingRows[] = [
-            'name'       => $batsmanName,
-            'runs'       => (int)($bat['r'] ?? 0),
-            'balls'      => (int)($bat['b'] ?? 0),
-            'fours'      => (int)($bat['4s'] ?? 0),
-            'sixes'      => (int)($bat['6s'] ?? 0),
-            'strikeRate' => (string)($bat['sr'] ?? '0.0'),
-            'dismissal'  => $dismissal !== '' ? $dismissal : 'not out',
-            'isOnStrike' => $isNotOut && !$matchEnded
-        ];
-    }
-
-    $bowlingRows = [];
-    foreach (($sc['bowling'] ?? []) as $bowl) {
-        $bowlingRows[] = [
-            'name'    => (string)($bowl['bowler']['name'] ?? ($bowl['bowlerName'] ?? '')),
-            'overs'   => (string)($bowl['o'] ?? '0'),
-            'maidens' => (int)($bowl['m'] ?? 0),
-            'runs'    => (int)($bowl['r'] ?? 0),
-            'wickets' => (int)($bowl['w'] ?? 0),
-            'economy' => (string)($bowl['eco'] ?? '0.0')
-        ];
-    }
-
-    $fowRows = [];
-    foreach (($sc['fallOfWickets'] ?? ($sc['fow'] ?? [])) as $fow) {
-        if (is_array($fow)) {
-            $fowRows[] = [
-                'score'  => (string)($fow['score'] ?? ''),
-                'batsman'=> (string)($fow['batsman'] ?? ($fow['player'] ?? '')),
-                'over'   => (string)($fow['over'] ?? '')
-            ];
-        }
-    }
-
-    $partnerships = [];
-    foreach (($sc['partnerships'] ?? []) as $p) {
-        if (is_array($p)) {
-            $partnerships[] = [
-                'batsman1' => (string)($p['batsman1'] ?? ''),
-                'batsman2' => (string)($p['batsman2'] ?? ''),
-                'runs'     => (int)($p['runs'] ?? 0),
-                'balls'    => (int)($p['balls'] ?? 0)
-            ];
-        }
-    }
-
-    $inningsList[] = [
-        'inningName'    => (string)($sc['inning'] ?? 'Innings'),
-        'extras'        => isset($sc['extras']) ? json_encode($sc['extras']) : '',
-        'batting'       => $battingRows,
-        'bowling'       => $bowlingRows,
-        'fallOfWickets' => $fowRows,
-        'partnerships'  => $partnerships
-    ];
-}
-
-$playingXI = [];
-if (is_array($squadData)) {
-    foreach ($squadData as $sq) {
-        $tName = (string)($sq['teamName'] ?? '');
-        $players = [];
-        foreach (($sq['players'] ?? []) as $pl) {
-            $players[] = (string)($pl['name'] ?? '');
-        }
-        if ($tName !== '' && !empty($players)) {
-            $playingXI[] = [
-                'teamName' => $tName,
-                'players'  => $players
-            ];
-        }
+    if ($target === '') {
+        $curRuns = max($sdA['currentRuns'], $sdB['currentRuns']);
+        $target  = (string)($curRuns + $runsNeeded);
     }
 }
 
-$tossWinner = (string)($info['tossWinner'] ?? '');
-$tossChoice = (string)($info['tossChoice'] ?? '');
-$tossResult = ($tossWinner !== '') ? trim("{$tossWinner} won the toss and elected to {$tossChoice}") : 'Toss details unavailable';
+// Match gender
+$matchGender = detectGender((string)($eventData['leagues'][0]['$ref'] ?? ''), $eventName);
 
-$officials = [];
-foreach (['umpires', 'referee'] as $offKey) {
-    if (!empty($info[$offKey])) {
-        if (is_array($info[$offKey])) {
-            foreach ($info[$offKey] as $o) $officials[] = (string)$o;
-        } else {
-            $officials[] = (string)$info[$offKey];
-        }
-    }
-}
-
+// ---- Build final detail object ----
 $details = [
-    'id'             => (string)($info['id'] ?? $matchId),
-    'title'          => (string)($info['name'] ?? "$teamA vs $teamB"),
-    'teamA'          => $teamA,
-    'teamB'          => $teamB,
-    'teamAFlag'      => countryFlagForTeam($teamA),
-    'teamBFlag'      => countryFlagForTeam($teamB),
-    'format'         => normalizeMatchFormat((string)($info['matchType'] ?? ''), (string)($info['name'] ?? '')),
-    'venue'          => (string)($info['venue'] ?? 'Venue TBA'),
-    'statusText'     => $statusText,
-    'isLive'         => ($matchStarted && !$matchEnded),
-    'currentScore'   => $latestScore,
-    'currentOvers'   => $latestOvers,
-    'currentWickets' => $latestWickets,
-    'currentRunRate' => $crr,
-    'target'         => $target,
-    'requiredRunRate'=> $rrr,
-    'battingTeam'    => $battingTeam,
-    'tossResult'     => $tossResult,
-    'officials'      => $officials,
-    'recentOvers'    => [],
-    'commentary'     => [],
-    'playingXI'      => $playingXI,
-    'innings'        => $inningsList
+    'id'               => $matchId,
+    'leagueId'         => $resolvedLeagueId,
+    'title'            => $eventName,
+    'teamA'            => $teamA['name'],
+    'teamB'            => $teamB['name'],
+    'teamAShort'       => $teamA['short'],
+    'teamBShort'       => $teamB['short'],
+    'teamAFlag'        => $teamA['flag'],
+    'teamBFlag'        => $teamB['flag'],
+    'teamALogo'        => $teamA['logo'],
+    'teamBLogo'        => $teamB['logo'],
+    'teamAId'          => $teamA['id'],
+    'teamBId'          => $teamB['id'],
+    'format'           => $matchFormat,
+    'gender'           => $matchGender,
+    'venue'            => $venue,
+    'dateTimeGmt'      => $matchDate,
+    'isLive'           => $isLive,
+    'isEnded'          => $isEnded,
+    'matchState'       => $isLive ? 'LIVE' : ($isEnded ? 'RESULTS' : 'UPCOMING'),
+    'statusText'       => $statusText,
+    'teamAScore'       => $sdA['currentScore'],
+    'teamBScore'       => $sdB['currentScore'],
+    'teamAOvers'       => $sdA['currentOvers'],
+    'teamBOvers'       => $sdB['currentOvers'],
+    'currentScore'     => ($isLive ? ($sdA['currentScore'] ?: $sdB['currentScore']) : ''),
+    'currentOvers'     => ($isLive ? ($sdA['currentOvers'] ?: $sdB['currentOvers']) : ''),
+    'currentRunRate'   => $crr,
+    'requiredRunRate'  => $rrr,
+    'target'           => $target,
+    'battingTeam'      => '',           // Not easily available from ESPN without deeper fetch
+    'tossResult'       => 'Toss details unavailable',
+    'officials'        => [],
+    'recentOvers'      => [],
+    'commentary'       => [],
+    'playingXI'        => [],
+    'innings'          => $inningsList,
+    'leaders'          => $leadersData,
+    'espnUrl'          => (string)($eventData['links'][0]['href'] ?? ''),
 ];
 
 $lastUpdated = date(DATE_ATOM);
-writeCache($cacheKey, [
-    'lastUpdated' => $lastUpdated,
-    'data'        => $details
-]);
+writeCache($cacheKey, ['lastUpdated' => $lastUpdated, 'data' => $details]);
 
 http_response_code(200);
 echo json_encode([
-    "status"      => "success",
-    "lastUpdated" => $lastUpdated,
-    "cached"      => false,
-    "data"        => $details
-]);
+    'status'      => 'success',
+    'lastUpdated' => $lastUpdated,
+    'cached'      => false,
+    'data'        => $details,
+], JSON_UNESCAPED_UNICODE);

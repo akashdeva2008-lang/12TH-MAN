@@ -1,50 +1,41 @@
 <?php
 // ==========================================================
-// 12THMAN BACKEND - LIVE CRICKET PROXY CONFIGURATION
-// Reads API credentials from environment variables or .env
-// Never hardcode API keys in source code.
+// 12THMAN BACKEND – LIVE CRICKET CONFIG (ESPN – NO API KEY)
+// Data sourced from ESPN public endpoints (no key required).
 // ==========================================================
 
-require_once __DIR__ . '/../../config/database.php';
+// ESPN API base URLs
+define('ESPN_CORE_BASE',      'http://new.core.espnuk.org/v2/sports/cricket');
+define('ESPN_WEB_BASE',       'https://site.web.api.espn.com/apis/personalized/v2/scoreboard/header');
+define('ESPN_UA',             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
 
-function loadEnvFile(string $envPath): void {
-    if (!file_exists($envPath) || !is_readable($envPath)) {
-        return;
-    }
-    $lines = file($envPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-    if ($lines === false) {
-        return;
-    }
-    foreach ($lines as $line) {
-        $trimmed = trim($line);
-        if ($trimmed === '' || strpos($trimmed, '#') === 0) {
-            continue;
-        }
-        $eqPos = strpos($trimmed, '=');
-        if ($eqPos === false) {
-            continue;
-        }
-        $key = trim(substr($trimmed, 0, $eqPos));
-        $val = trim(substr($trimmed, $eqPos + 1));
-        $val = trim($val, "\"'");
-        if ($key !== '' && getenv($key) === false) {
-            putenv("$key=$val");
-            $_ENV[$key] = $val;
-        }
-    }
-}
+// Cache TTL (seconds)
+define('ESPN_TTL_LIVE',       25);
+define('ESPN_TTL_UPCOMING',   120);
+define('ESPN_TTL_RESULTS',    120);
+define('ESPN_TTL_DETAILS',    20);
 
-loadEnvFile(__DIR__ . '/../../.env');
+// International league IDs to include (non-domestic)
+// ESPN leagueType is not available on the header endpoint, so we filter by name instead.
+define('ESPN_INTL_KEYWORDS', [
+    'tour of', 'series', 'test', 'odi', 't20i', 't20 international',
+    'world cup', 'championship', 'tri-series', 'bilateral',
+]);
 
-function getCricketApiConfig(): array {
-    $provider = strtolower(trim((string)(getenv('CRICKET_API_PROVIDER') ?: ($_ENV['CRICKET_API_PROVIDER'] ?? 'cricapi'))));
-    $apiKey = trim((string)(getenv('CRICKET_API_KEY') ?: ($_ENV['CRICKET_API_KEY'] ?? getenv('CRICAPI_KEY') ?: ($_ENV['CRICAPI_KEY'] ?? ''))));
-    return [
-        'provider' => $provider !== '' ? $provider : 'cricapi',
-        'api_key' => $apiKey,
-    ];
-}
+// Country names for international match detection & flag mapping
+define('ESPN_INTL_TEAMS', [
+    'india','australia','england','pakistan','new zealand','south africa',
+    'sri lanka','west indies','bangladesh','afghanistan','ireland','zimbabwe',
+    'scotland','netherlands','nepal','usa','united states','uae',
+    'united arab emirates','oman','namibia','canada','papua new guinea',
+    'hong kong','kenya','uganda','thailand','malaysia','kuwait',
+    'bahrain','qatar','singapore','jersey','italy','germany',
+    'nigeria','tanzania','rwanda','japan','indonesia',
+]);
 
+// ----------------------------------------------------------------
+// Cache helpers
+// ----------------------------------------------------------------
 function getCacheDir(): string {
     $dir = __DIR__ . '/cache';
     if (!is_dir($dir)) {
@@ -55,149 +46,230 @@ function getCacheDir(): string {
 
 function readCache(string $key, int $ttlSeconds): ?array {
     $file = getCacheDir() . '/' . preg_replace('/[^a-zA-Z0-9_-]/', '_', $key) . '.json';
-    if (!file_exists($file)) {
-        return null;
-    }
-    $age = time() - filemtime($file);
-    if ($age > $ttlSeconds) {
-        return null;
-    }
+    if (!file_exists($file)) return null;
+    if ((time() - filemtime($file)) > $ttlSeconds) return null;
     $raw = @file_get_contents($file);
-    if ($raw === false) {
-        return null;
-    }
+    if ($raw === false) return null;
     $decoded = json_decode($raw, true);
     return is_array($decoded) ? $decoded : null;
 }
 
 function writeCache(string $key, array $data): void {
     $file = getCacheDir() . '/' . preg_replace('/[^a-zA-Z0-9_-]/', '_', $key) . '.json';
-    @file_put_contents($file, json_encode($data));
+    @file_put_contents($file, json_encode($data, JSON_UNESCAPED_UNICODE));
 }
 
-function httpGetJson(string $url, array $headers = [], int $timeoutSeconds = 12): array {
+// ----------------------------------------------------------------
+// HTTP helper with ESPN user-agent
+// ----------------------------------------------------------------
+function espnGet(string $url, int $timeoutSeconds = 14): array {
+    $headers = [
+        'User-Agent: ' . ESPN_UA,
+        'Accept: application/json',
+        'Accept-Language: en-US,en;q=0.9',
+        'Origin: https://www.espn.com',
+        'Referer: https://www.espn.com/',
+    ];
+
     if (function_exists('curl_init')) {
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => $timeoutSeconds,
-            CURLOPT_CONNECTTIMEOUT => 6,
+            CURLOPT_TIMEOUT        => $timeoutSeconds,
+            CURLOPT_CONNECTTIMEOUT => 8,
             CURLOPT_FOLLOWLOCATION => true,
-            CURLOPT_HTTPHEADER => $headers,
-            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_HTTPHEADER     => $headers,
+            CURLOPT_SSL_VERIFYPEER => false,   // ESPN core uses http anyway
+            CURLOPT_SSL_VERIFYHOST => 0,
         ]);
-        $body = curl_exec($ch);
-        $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $err = curl_error($ch);
+        $body    = curl_exec($ch);
+        $httpCode= (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $err     = curl_error($ch);
         curl_close($ch);
-        if ($body === false) {
-            return ['ok' => false, 'http_code' => 0, 'error' => $err ?: 'cURL request failed', 'data' => null];
+
+        if ($body === false || $body === '') {
+            return ['ok' => false, 'code' => 0, 'error' => $err ?: 'cURL empty response', 'data' => null];
         }
         $json = json_decode($body, true);
-        return ['ok' => ($httpCode >= 200 && $httpCode < 300), 'http_code' => $httpCode, 'error' => null, 'data' => $json];
+        return [
+            'ok'    => ($httpCode >= 200 && $httpCode < 300) && is_array($json),
+            'code'  => $httpCode,
+            'error' => null,
+            'data'  => $json,
+        ];
     }
 
-    $ctx = stream_context_create([
-        'http' => [
-            'method' => 'GET',
-            'timeout' => $timeoutSeconds,
-            'header' => implode("\r\n", $headers),
-            'ignore_errors' => true,
-        ]
-    ]);
+    // Fallback: stream context
+    $headerStr = implode("\r\n", $headers);
+    $ctx = stream_context_create(['http' => [
+        'method'        => 'GET',
+        'timeout'       => $timeoutSeconds,
+        'header'        => $headerStr,
+        'ignore_errors' => true,
+    ]]);
     $body = @file_get_contents($url, false, $ctx);
     if ($body === false) {
-        return ['ok' => false, 'http_code' => 0, 'error' => 'HTTP request failed', 'data' => null];
+        return ['ok' => false, 'code' => 0, 'error' => 'HTTP request failed', 'data' => null];
     }
     $json = json_decode($body, true);
-    return ['ok' => is_array($json), 'http_code' => 200, 'error' => null, 'data' => $json];
+    return ['ok' => is_array($json), 'code' => 200, 'error' => null, 'data' => $json];
 }
 
+// ----------------------------------------------------------------
+// Team logo URL from ESPN CDN
+// ----------------------------------------------------------------
+function espnTeamLogoUrl(string $teamId): string {
+    if ($teamId === '' || $teamId === '0') return '';
+    return "https://a.espncdn.com/i/teamlogos/cricket/500/{$teamId}.png";
+}
+
+// ----------------------------------------------------------------
+// Country flag emoji
+// ----------------------------------------------------------------
 function countryFlagForTeam(string $teamName): string {
-    $name = strtolower(trim($teamName));
+    $n = strtolower(trim($teamName));
     $map = [
-        'india' => '🇮🇳', 'ind' => '🇮🇳',
-        'australia' => '🇦🇺', 'aus' => '🇦🇺',
-        'england' => '🏴󠁧󠁢󠁥󠁮󠁧󠁿', 'eng' => '🏴󠁧󠁢󠁥󠁮󠁧󠁿',
-        'pakistan' => '🇵🇰', 'pak' => '🇵🇰',
-        'new zealand' => '🇳🇿', 'nz' => '🇳🇿',
-        'south africa' => '🇿🇦', 'sa' => '🇿🇦', 'rsa' => '🇿🇦',
-        'sri lanka' => '🇱🇰', 'sl' => '🇱🇰',
-        'west indies' => '🌴', 'wi' => '🌴',
-        'bangladesh' => '🇧🇩', 'ban' => '🇧🇩',
-        'afghanistan' => '🇦🇫', 'afg' => '🇦🇫',
-        'ireland' => '🇮🇪', 'ire' => '🇮🇪',
-        'zimbabwe' => '🇿🇼', 'zim' => '🇿🇼',
-        'scotland' => '🏴󠁧󠁢󠁳󠁣󠁴󠁿', 'sco' => '🏴󠁧󠁢󠁳󠁣󠁴󠁿',
-        'netherlands' => '🇳🇱', 'ned' => '🇳🇱',
-        'nepal' => '🇳🇵', 'nep' => '🇳🇵',
-        'usa' => '🇺🇸', 'united states' => '🇺🇸',
-        'uae' => '🇦🇪', 'united arab emirates' => '🇦🇪',
-        'oman' => '🇴🇲', 'oma' => '🇴🇲',
-        'namibia' => '🇳🇦', 'nam' => '🇳🇦',
-        'canada' => '🇨🇦', 'can' => '🇨🇦',
-        'papua new guinea' => '🇵🇬', 'png' => '🇵🇬',
-        'hong kong' => '🇭🇰', 'hk' => '🇭🇰',
-        'kenya' => '🇰🇪', 'ken' => '🇰🇪',
-        'uganda' => '🇺🇬', 'uga' => '🇺🇬',
-        'thailand' => '🇹🇭', 'tha' => '🇹🇭',
+        'india'               => '🇮🇳', 'ind' => '🇮🇳',
+        'australia'           => '🇦🇺', 'aus' => '🇦🇺',
+        'england'             => '🏴󠁧󠁢󠁥󠁮󠁧󠁿', 'eng' => '🏴󠁧󠁢󠁥󠁮󠁧󠁿',
+        'pakistan'            => '🇵🇰', 'pak' => '🇵🇰',
+        'new zealand'         => '🇳🇿', 'nz'  => '🇳🇿',
+        'south africa'        => '🇿🇦', 'sa'  => '🇿🇦',
+        'sri lanka'           => '🇱🇰', 'sl'  => '🇱🇰',
+        'west indies'         => '🌴', 'wi'  => '🌴',
+        'bangladesh'          => '🇧🇩', 'ban' => '🇧🇩',
+        'afghanistan'         => '🇦🇫', 'afg' => '🇦🇫',
+        'ireland'             => '🇮🇪', 'ire' => '🇮🇪',
+        'zimbabwe'            => '🇿🇼', 'zim' => '🇿🇼',
+        'scotland'            => '🏴󠁧󠁢󠁳󠁣󠁴󠁿', 'sco' => '🏴󠁧󠁢󠁳󠁣󠁴󠁿',
+        'netherlands'         => '🇳🇱', 'ned' => '🇳🇱',
+        'nepal'               => '🇳🇵', 'nep' => '🇳🇵',
+        'usa'                 => '🇺🇸', 'united states' => '🇺🇸',
+        'uae'                 => '🇦🇪', 'united arab emirates' => '🇦🇪',
+        'oman'                => '🇴🇲',
+        'namibia'             => '🇳🇦',
+        'canada'              => '🇨🇦',
+        'papua new guinea'    => '🇵🇬', 'png' => '🇵🇬',
+        'hong kong'           => '🇭🇰',
+        'kenya'               => '🇰🇪',
+        'uganda'              => '🇺🇬',
+        'thailand'            => '🇹🇭',
+        'malaysia'            => '🇲🇾',
     ];
     foreach ($map as $key => $flag) {
-        if ($name === $key || strpos($name, $key) !== false) {
+        if ($n === $key || str_contains($n, $key)) {
             return $flag;
         }
     }
     return '🏏';
 }
 
-function isInternationalMatch(array $match): bool {
-    $teams = $match['teams'] ?? [];
-    $name = strtolower((string)($match['name'] ?? ''));
-    $matchType = strtolower((string)($match['matchType'] ?? ''));
-    $internationalTeams = [
-        'india', 'australia', 'england', 'pakistan', 'new zealand', 'south africa',
-        'sri lanka', 'west indies', 'bangladesh', 'afghanistan', 'ireland', 'zimbabwe',
-        'scotland', 'netherlands', 'nepal', 'usa', 'united states', 'uae', 'oman',
-        'namibia', 'canada', 'papua new guinea', 'hong kong', 'kenya', 'uganda',
-        'thailand', 'malaysia', 'kuwait', 'bahrain', 'qatar', 'singapore', 'jersey',
-        'italy', 'germany', 'nigeria', 'tanzania', 'rwanda', 'japan', 'indonesia'
-    ];
-    if (strpos($name, 't20i') !== false || strpos($name, 'odi') !== false || strpos($name, 'test') !== false || strpos($name, 'international') !== false) {
-        return true;
+// ----------------------------------------------------------------
+// Determine if a league/event looks international
+// ----------------------------------------------------------------
+function isEspnLeagueInternational(string $leagueName, string $eventType = ''): bool {
+    $ln = strtolower($leagueName);
+    $et = strtolower($eventType);
+
+    // Explicit international event types from ESPN class data
+    if (in_array($et, ['test', 'odi', 't20i', 't20 international'], true)) return true;
+
+    // Name-based keywords
+    foreach (ESPN_INTL_KEYWORDS as $kw) {
+        if (str_contains($ln, $kw)) return true;
     }
-    $matchedCountries = 0;
-    foreach ($teams as $t) {
-        $tl = strtolower(trim((string)$t));
-        foreach ($internationalTeams as $country) {
-            if ($tl === $country || strpos($tl, $country . ' women') !== false || strpos($tl, $country . ' w') !== false) {
-                $matchedCountries++;
-                break;
+
+    // Contains two country names
+    $matches = 0;
+    foreach (ESPN_INTL_TEAMS as $country) {
+        if (str_contains($ln, $country)) {
+            $matches++;
+            if ($matches >= 2) return true;
+        }
+    }
+    return false;
+}
+
+// ----------------------------------------------------------------
+// Determine match format from ESPN class data
+// ----------------------------------------------------------------
+function espnFormatFromClass(array $class): string {
+    $et = strtolower((string)($class['eventType'] ?? ''));
+    $gc = (string)($class['generalClassCard'] ?? '');
+    if ($et === 'test' || $gc === 'Test') return 'TEST';
+    if ($et === 'odi')                    return 'ODI';
+    if (str_contains($et, 't20i') || str_contains($et, 't20 international')) return 'T20I';
+    if (str_contains($et, 't20'))         return 'T20I';
+    if ($gc !== '')                       return strtoupper($gc);
+    return 'T20I';
+}
+
+// ----------------------------------------------------------------
+// Build score display string from linescores
+// ----------------------------------------------------------------
+function buildScoreDisplay(array $linescores): array {
+    // linescores: array of innings objects
+    $result = [
+        'currentScore'   => '',
+        'currentOvers'   => '',
+        'currentWickets' => 0,
+        'currentRuns'    => 0,
+        'target'         => '',
+        'allInnings'     => [],
+    ];
+    foreach ($linescores as $ls) {
+        $runs    = (int)($ls['runs'] ?? 0);
+        $wickets = (int)($ls['wickets'] ?? 0);
+        $overs   = (float)($ls['overs'] ?? 0);
+        $desc    = (string)($ls['description'] ?? '');
+        $scoreStr= isset($ls['score']) ? (string)$ls['score'] : "{$runs}";
+        if ($wickets > 0 && !str_contains($scoreStr, '/')) {
+            $scoreStr = "{$runs}/{$wickets}";
+        }
+        $isCurrent = (bool)($ls['isCurrent'] ?? false);
+        $target    = (int)($ls['target'] ?? 0);
+        $period    = (int)($ls['period'] ?? 0);
+
+        $result['allInnings'][] = [
+            'period'   => $period,
+            'runs'     => $runs,
+            'wickets'  => $wickets,
+            'overs'    => $overs,
+            'score'    => $scoreStr,
+            'desc'     => $desc,
+            'target'   => $target,
+            'isCurrent'=> $isCurrent,
+        ];
+
+        if ($isCurrent) {
+            $result['currentScore']   = $scoreStr . ($desc !== '' ? " ({$desc})" : '');
+            $result['currentOvers']   = number_format($overs, 1);
+            $result['currentWickets'] = $wickets;
+            $result['currentRuns']    = $runs;
+            if ($target > 0) {
+                $result['target'] = (string)$target;
             }
         }
     }
-    if ($matchedCountries >= 2) {
-        return true;
+    // If no isCurrent flagged, use last innings
+    if ($result['currentScore'] === '' && !empty($result['allInnings'])) {
+        $last = end($result['allInnings']);
+        $result['currentScore']   = $last['score'];
+        $result['currentOvers']   = number_format($last['overs'], 1);
+        $result['currentWickets'] = $last['wickets'];
+        $result['currentRuns']    = $last['runs'];
+        if ($last['target'] > 0) $result['target'] = (string)$last['target'];
     }
-    return in_array($matchType, ['test', 'odi', 't20i'], true) && $matchedCountries >= 1;
+    return $result;
 }
 
-function detectMatchGender(array $match): string {
-    $name = strtolower((string)($match['name'] ?? ''));
-    $teamsStr = strtolower(implode(' ', $match['teams'] ?? []));
-    if (strpos($name, 'women') !== false || strpos($teamsStr, 'women') !== false || preg_match('/\bw\b/', $teamsStr)) {
+// ----------------------------------------------------------------
+// Detect gender from league/event name
+// ----------------------------------------------------------------
+function detectGender(string $leagueName, string $eventName = ''): string {
+    $combined = strtolower($leagueName . ' ' . $eventName);
+    if (str_contains($combined, 'women') || str_contains($combined, ' w ') || str_contains($combined, '-w ')) {
         return 'WOMENS';
     }
     return 'MENS';
-}
-
-function normalizeMatchFormat(string $rawType, string $name = ''): string {
-    $t = strtolower(trim($rawType));
-    $n = strtolower($name);
-    if ($t === 'test') return 'TEST';
-    if ($t === 'odi') return 'ODI';
-    if ($t === 't20i' || ($t === 't20' && (strpos($n, 't20i') !== false || strpos($n, 'international') !== false || strpos($n, 'tour') !== false || strpos($n, 'world cup') !== false))) {
-        return 'T20I';
-    }
-    if ($t === 't20') return 'T20I';
-    return strtoupper($rawType ?: 'T20I');
 }

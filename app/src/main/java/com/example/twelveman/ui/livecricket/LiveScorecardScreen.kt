@@ -61,8 +61,10 @@ class LiveScorecardScreen : Fragment() {
 
         innings.forEachIndexed { idx, inn ->
             val active = idx == selectedInningsIdx
+            // Show score in tab label if available
+            val tabLabel = if (inn.score.isNotBlank()) "${inn.inningName} (${inn.score})" else inn.inningName
             val tab = TextView(requireContext()).apply {
-                text = inn.inningName
+                text = tabLabel
                 textSize = 12f
                 setTextColor(if (active) white else dark)
                 setBackgroundResource(if (active) R.drawable.bg_badge_pill_active else R.drawable.bg_badge_pill_inactive)

@@ -21,6 +21,8 @@ enum class CricketGenderFilter(val apiValue: String, val label: String) {
 
 data class CricketMatchItem(
     val id: String = "",
+    val leagueId: String = "",           // ESPN league ID – used for details fetch
+    val leagueName: String = "",
     val title: String = "",
     val teamA: String = "",
     val teamB: String = "",
@@ -30,6 +32,8 @@ data class CricketMatchItem(
     val teamBFlag: String = "🏏",
     val teamALogo: String = "",
     val teamBLogo: String = "",
+    val teamAId: String = "",
+    val teamBId: String = "",
     val teamAScore: String = "",
     val teamAOvers: String = "",
     val teamBScore: String = "",
@@ -38,12 +42,14 @@ data class CricketMatchItem(
     val currentOvers: String = "",
     val format: String = "T20I",
     val gender: String = "MENS",
+    val isInternational: Boolean = false,
     val statusText: String = "",
     val matchState: String = "LIVE",
     val isLive: Boolean = false,
     val targetInfo: String = "",
     val venue: String = "",
-    val dateTimeGmt: String = ""
+    val dateTimeGmt: String = "",
+    val espnUrl: String = ""
 )
 
 data class CricketBatsmanRow(
@@ -86,6 +92,8 @@ data class CricketPlayingXI(
 
 data class CricketScorecardInnings(
     val inningName: String = "",
+    val score: String = "",
+    val overs: String = "",
     val extras: String = "",
     val batting: List<CricketBatsmanRow> = emptyList(),
     val bowling: List<CricketBowlerRow> = emptyList(),
@@ -95,15 +103,30 @@ data class CricketScorecardInnings(
 
 data class CricketMatchDetails(
     val id: String = "",
+    val leagueId: String = "",
     val title: String = "",
     val teamA: String = "",
     val teamB: String = "",
+    val teamAShort: String = "",
+    val teamBShort: String = "",
     val teamAFlag: String = "🏏",
     val teamBFlag: String = "🏏",
+    val teamALogo: String = "",
+    val teamBLogo: String = "",
+    val teamAId: String = "",
+    val teamBId: String = "",
+    val teamAScore: String = "",
+    val teamBScore: String = "",
+    val teamAOvers: String = "",
+    val teamBOvers: String = "",
     val format: String = "T20I",
+    val gender: String = "MENS",
     val venue: String = "",
+    val dateTimeGmt: String = "",
     val statusText: String = "",
     val isLive: Boolean = false,
+    val isEnded: Boolean = false,
+    val matchState: String = "",
     val currentScore: String = "",
     val currentOvers: String = "",
     val currentWickets: Int = 0,
@@ -116,7 +139,8 @@ data class CricketMatchDetails(
     val recentOvers: List<String> = emptyList(),
     val commentary: List<String> = emptyList(),
     val playingXI: List<CricketPlayingXI> = emptyList(),
-    val innings: List<CricketScorecardInnings> = emptyList()
+    val innings: List<CricketScorecardInnings> = emptyList(),
+    val espnUrl: String = ""
 )
 
 data class LiveCricketMatchesResponse(

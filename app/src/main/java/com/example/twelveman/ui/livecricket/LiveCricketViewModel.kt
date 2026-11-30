@@ -103,11 +103,11 @@ class LiveCricketViewModel : ViewModel() {
         matchesPollingJob?.cancel()
     }
 
-    fun startMatchDetailsPolling(matchId: String) {
+    fun startMatchDetailsPolling(matchId: String, leagueId: String = "") {
         if (matchId.isBlank()) return
         detailsPollingJob?.cancel()
         detailsPollingJob = viewModelScope.launch {
-            repository.pollMatchDetails(matchId).collect { res ->
+            repository.pollMatchDetails(matchId, leagueId).collect { res ->
                 when (res) {
                     is LiveCricketResult.Loading -> {
                         if (_matchDetails.value == null) _isLoading.value = true

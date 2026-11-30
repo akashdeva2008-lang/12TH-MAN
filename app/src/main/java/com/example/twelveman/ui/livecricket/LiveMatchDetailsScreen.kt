@@ -47,6 +47,7 @@ class LiveMatchDetailsScreen : Fragment() {
     private val binding get() = _binding!!
     private val viewModel: LiveCricketViewModel by activityViewModels()
     private var matchId: String = ""
+    private var leagueId: String = ""
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -61,6 +62,7 @@ class LiveMatchDetailsScreen : Fragment() {
         super.onViewCreated(view, savedInstanceState)
 
         matchId = arguments?.getString("matchId").orEmpty()
+        leagueId = arguments?.getString("leagueId").orEmpty()
         val matchTitle = arguments?.getString("matchTitle").orEmpty()
         if (matchTitle.isNotBlank()) {
             binding.tvDetailsHeaderTitle.text = matchTitle
@@ -68,7 +70,10 @@ class LiveMatchDetailsScreen : Fragment() {
 
         binding.ivDetailsBack.setOnClickListener { findNavController().navigateUp() }
         binding.btnOpenFullScorecard.setOnClickListener {
-            val bundle = Bundle().apply { putString("matchId", matchId) }
+            val bundle = Bundle().apply {
+                putString("matchId", matchId)
+                putString("leagueId", leagueId)
+            }
             findNavController().navigate(R.id.action_live_details_to_scorecard, bundle)
         }
 
@@ -77,7 +82,7 @@ class LiveMatchDetailsScreen : Fragment() {
 
     override fun onResume() {
         super.onResume()
-        viewModel.startMatchDetailsPolling(matchId)
+        viewModel.startMatchDetailsPolling(matchId, leagueId)
     }
 
     override fun onPause() {
@@ -108,8 +113,20 @@ class LiveMatchDetailsScreen : Fragment() {
             binding.tvDetailsHeaderTitle.text = "${details.teamAFlag} ${details.teamA} vs ${details.teamB} ${details.teamBFlag}"
             binding.tvSummaryMatchTitle.text = "${details.format} • ${details.venue}"
             binding.tvSummaryBattingTeam.text = details.battingTeam.ifBlank { "${details.teamA} vs ${details.teamB}" }
-            binding.tvSummaryScore.text = details.currentScore.ifBlank { "Match Yet to Start" }
-            binding.tvSummaryOvers.text = if (details.currentOvers.isNotBlank()) "(${details.currentOvers} ov)" else ""
+
+            // Show per-team scores from ESPN; fall back to currentScore
+            val scoreDisplay = when {
+                details.teamAScore.isNotBlank() && details.teamBScore.isNotBlank() ->
+                    "${details.teamA}: ${details.teamAScore}\n${details.teamB}: ${details.teamBScore}"
+                details.teamAScore.isNotBlank() ->
+                    "${details.teamA}: ${details.teamAScore}"
+                details.teamBScore.isNotBlank() ->
+                    "${details.teamB}: ${details.teamBScore}"
+                details.currentScore.isNotBlank() -> details.currentScore
+                else -> "Match Yet to Start"
+            }
+            binding.tvSummaryScore.text = scoreDisplay
+            binding.tvSummaryOvers.text = ""   // overs are embedded in the score strings
 
             val rates = buildList {
                 if (details.currentRunRate.isNotBlank()) add("CRR: ${details.currentRunRate}")

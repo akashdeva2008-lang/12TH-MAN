@@ -17,6 +17,7 @@ interface CricketApiService {
 
     @GET("api/live_cricket/get_match_details.php")
     suspend fun getLiveMatchDetails(
-        @Query("match_id") matchId: String
+        @Query("match_id") matchId: String,
+        @Query("league_id") leagueId: String = ""
     ): Response<LiveCricketDetailsResponse>
 }
