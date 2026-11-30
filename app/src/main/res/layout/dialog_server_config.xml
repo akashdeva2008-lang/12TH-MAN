@@ -64,7 +64,7 @@
                 android:id="@+id/etServerUrl"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:hint="http://172.23.51.43/12THMAN_BACKEND/"
+                android:hint="http://172.23.50.84/12THMAN_BACKEND/"
                 android:inputType="textUri"
                 android:singleLine="true"
                 android:textColor="@color/header_black"

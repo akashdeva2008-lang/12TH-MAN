@@ -9,12 +9,14 @@ import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.concurrent.TimeUnit
 
 object RetrofitClient {
 
-    // Default Host PC IP (Current LAN IP): 172.23.53.204
-    const val DEFAULT_LAN_IP = "172.23.53.204"
+    // Default Host PC IP (Current LAN IP): 172.23.50.84
+    const val DEFAULT_LAN_IP = "172.23.50.84"
     const val DEFAULT_EMULATOR_IP = "10.0.2.2"
 
     @Volatile
@@ -82,6 +84,30 @@ object RetrofitClient {
         return url
     }
 
+    @Volatile
+    private var lastReverseCheckMs: Long = 0L
+
+    @Volatile
+    private var cachedReverseActive: Boolean = false
+
+    private fun isAdbReverseActive(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastReverseCheckMs < 10_000L) {
+            return cachedReverseActive
+        }
+        val active = try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", 8080), 80)
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+        cachedReverseActive = active
+        lastReverseCheckMs = now
+        return active
+    }
+
     fun getApiService(context: Context? = null): ApiService {
         val appContext = context?.applicationContext 
             ?: try { TwelveManApplication.instance.applicationContext } catch (e: Exception) { null }
@@ -102,6 +128,22 @@ object RetrofitClient {
         }
 
         val clientBuilder = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val hasCustomUrl = context?.let {
+                    !SessionManager.getInstance(it).getCustomServerUrl().isNullOrBlank()
+                } == true
+                if (!hasCustomUrl && !isEmulator() && isAdbReverseActive()) {
+                    val newUrl = request.url.newBuilder()
+                        .scheme("http")
+                        .host("127.0.0.1")
+                        .port(8080)
+                        .build()
+                    chain.proceed(request.newBuilder().url(newUrl).build())
+                } else {
+                    chain.proceed(request)
+                }
+            }
             .addInterceptor(loggingInterceptor)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
