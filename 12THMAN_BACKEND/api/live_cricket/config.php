@@ -216,33 +216,47 @@ function buildScoreDisplay(array $linescores): array {
         'currentRuns'    => 0,
         'target'         => '',
         'allInnings'     => [],
+        'summaryScore'   => '',   // e.g. "356 & 307/5d" for a Test
     ];
+    $summaryParts = [];
     foreach ($linescores as $ls) {
         $runs    = (int)($ls['runs'] ?? 0);
         $wickets = (int)($ls['wickets'] ?? 0);
         $overs   = (float)($ls['overs'] ?? 0);
         $desc    = (string)($ls['description'] ?? '');
         $scoreStr= isset($ls['score']) ? (string)$ls['score'] : "{$runs}";
-        if ($wickets > 0 && !str_contains($scoreStr, '/')) {
+        // Normalise score string
+        if ($wickets > 0 && !str_contains($scoreStr, '/') && $desc !== 'all out') {
             $scoreStr = "{$runs}/{$wickets}";
+        } elseif ($desc === 'all out' && !str_contains($scoreStr, '/')) {
+            $scoreStr = "{$runs}";
         }
         $isCurrent = (bool)($ls['isCurrent'] ?? false);
         $target    = (int)($ls['target'] ?? 0);
         $period    = (int)($ls['period'] ?? 0);
+        $isBatting = (bool)($ls['isBatting'] ?? false);
 
         $result['allInnings'][] = [
-            'period'   => $period,
-            'runs'     => $runs,
-            'wickets'  => $wickets,
-            'overs'    => $overs,
-            'score'    => $scoreStr,
-            'desc'     => $desc,
-            'target'   => $target,
-            'isCurrent'=> $isCurrent,
+            'period'    => $period,
+            'runs'      => $runs,
+            'wickets'   => $wickets,
+            'overs'     => $overs,
+            'score'     => $scoreStr,
+            'desc'      => $desc,
+            'target'    => $target,
+            'isCurrent' => $isCurrent,
+            'isBatting' => $isBatting,
         ];
 
+        // Build summary (all innings with runs > 0)
+        if ($runs > 0 || $isCurrent) {
+            $suffix = '';
+            if ($desc === 'declared') $suffix = 'd';
+            if ($runs > 0) $summaryParts[] = $scoreStr . $suffix;
+        }
+
         if ($isCurrent) {
-            $result['currentScore']   = $scoreStr . ($desc !== '' ? " ({$desc})" : '');
+            $result['currentScore']   = $scoreStr;
             $result['currentOvers']   = number_format($overs, 1);
             $result['currentWickets'] = $wickets;
             $result['currentRuns']    = $runs;
@@ -251,15 +265,23 @@ function buildScoreDisplay(array $linescores): array {
             }
         }
     }
-    // If no isCurrent flagged, use last innings
+
+    // If no isCurrent flagged, use last innings with actual runs
     if ($result['currentScore'] === '' && !empty($result['allInnings'])) {
-        $last = end($result['allInnings']);
-        $result['currentScore']   = $last['score'];
-        $result['currentOvers']   = number_format($last['overs'], 1);
-        $result['currentWickets'] = $last['wickets'];
-        $result['currentRuns']    = $last['runs'];
-        if ($last['target'] > 0) $result['target'] = (string)$last['target'];
+        foreach (array_reverse($result['allInnings']) as $last) {
+            if ($last['runs'] > 0) {
+                $result['currentScore']   = $last['score'];
+                $result['currentOvers']   = number_format($last['overs'], 1);
+                $result['currentWickets'] = $last['wickets'];
+                $result['currentRuns']    = $last['runs'];
+                if ($last['target'] > 0) $result['target'] = (string)$last['target'];
+                break;
+            }
+        }
     }
+
+    // Build the summary: all completed innings joined with " & "
+    $result['summaryScore'] = implode(' & ', $summaryParts);
     return $result;
 }
 

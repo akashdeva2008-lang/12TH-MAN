@@ -185,6 +185,17 @@ foreach ($leagues as $league) {
             else            $teamB = $entry;
         }
 
+        // If teamB still has fallback name, use teamA's complementary
+        if ($teamB['name'] === 'Team B' && $teamA['name'] !== 'Team A') {
+            // Extract from event name: "TeamA v TeamB"
+            $parts = preg_split('/\s+v\s+/i', $eventName, 2);
+            if (count($parts) === 2) {
+                $teamB['name']  = trim($parts[1]);
+                $teamB['short'] = strtoupper(substr(preg_replace('/[^A-Za-z]/', '', trim($parts[1])), 0, 3));
+                $teamB['flag']  = countryFlagForTeam($teamB['name']);
+            }
+        }
+
         // Note from competition (live status text)
         $note       = (string)($comp['note'] ?? '');
         $statusText = $note !== '' ? $note : (string)($compStatus['type']['shortDetail'] ?? ($compStatus['type']['detail'] ?? $matchState));
@@ -201,13 +212,16 @@ foreach ($leagues as $league) {
         // Build from linescores if available
         if (!empty($teamA['linescores'])) {
             $sdA = buildScoreDisplay($teamA['linescores']);
-            $teamAScore  = $sdA['currentScore'];
+            // Use summaryScore to show all innings (e.g. "356 & 307/5d" for a Test)
+            $teamAScore  = $sdA['summaryScore'] !== '' ? $sdA['summaryScore'] : $sdA['currentScore'];
             $teamAOvers  = $sdA['currentOvers'];
+            if ($sdA['target'] !== '') $target = $sdA['target'];
         }
         if (!empty($teamB['linescores'])) {
             $sdB = buildScoreDisplay($teamB['linescores']);
-            $teamBScore  = $sdB['currentScore'];
+            $teamBScore  = $sdB['summaryScore'] !== '' ? $sdB['summaryScore'] : $sdB['currentScore'];
             $teamBOvers  = $sdB['currentOvers'];
+            if ($sdB['target'] !== '') $target = $sdB['target'];
         }
 
         // Fall back to competition status display
